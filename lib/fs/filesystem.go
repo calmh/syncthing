@@ -15,6 +15,7 @@ import (
 	"math/bits"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -213,25 +214,86 @@ func IsPermission(err error) bool {
 // IsPathSeparator is the equivalent of os.IsPathSeparator
 var IsPathSeparator = os.IsPathSeparator
 
+// NewFilesystem returns a new filesystem of the given type, URI, and
+// options. It may be a cached instance of a filesystem previously created
+// with identical parameter.
 func NewFilesystem(fsType FilesystemType, uri string, opts ...Option) Filesystem {
-	var caseOpt Option
-	var mtimeOpt Option
-	i := 0
-	for _, opt := range opts {
-		if caseOpt != nil && mtimeOpt != nil {
-			break
-		}
-		switch opt.(type) {
-		case *OptionDetectCaseConflicts:
-			caseOpt = opt
-		case *optionMtime:
-			mtimeOpt = opt
-		default:
-			opts[i] = opt
-			i++
-		}
+	opts = append(opts, &walkFsOption{})
+	if l.ShouldDebug("fs") {
+		opts = append(opts, &logFsOpt{})
 	}
-	opts = opts[:i]
+
+	return newFilesystem(fsType, uri, opts, 0)
+}
+
+func newFilesystem(fsType FilesystemType, uri string, opts []Option, layer int) (retfs Filesystem) {
+	/*
+	   caseFs (when requested)
+	       |
+	       v
+	   walkFs (always added)
+	       |
+	       v
+	   mtimeFs (when requested)
+	       |
+	       v
+	   metricsFs(always)
+	       |
+	       v
+	   logFs (when requested)
+	       |
+	       v
+	   base filesystem (basicFs, fakeFs, etc)
+	*/
+
+	ck := newInstanceCacheKey(fsType, uri, opts)
+	if cached, ok := globalInstanceCache.Get(ck); ok {
+		return cached
+	}
+
+	defer func() {
+		cf := &cachedFilesystem{retfs}
+		globalInstanceCache.Set(ck, cf)
+		retfs = cf
+	}()
+
+	opts, caseFsOpt := consumeOption(opts, func(o Option) bool {
+		_, ok := o.(*OptionDetectCaseConflicts)
+		return ok
+	})
+	if caseFsOpt != nil {
+		underlying := newFilesystem(fsType, uri, opts, layer+1)
+		return caseFsOpt.apply(underlying)
+	}
+
+	opts, walkFsOpt := consumeOption(opts, func(o Option) bool {
+		_, ok := o.(*walkFsOption)
+		return ok
+	})
+	if walkFsOpt != nil {
+		underlying := newFilesystem(fsType, uri, opts, layer+1)
+		return walkFsOpt.apply(underlying)
+	}
+
+	opts, mtimeFsOpt := consumeOption(opts, func(o Option) bool {
+		_, ok := o.(*optionMtime)
+		return ok
+	})
+	if mtimeFsOpt != nil {
+		underlying := newFilesystem(fsType, uri, opts, layer+1)
+		return mtimeFsOpt.apply(underlying)
+	}
+
+	opts, lfo := consumeOption(opts, func(o Option) bool {
+		_, ok := o.(*logFsOpt)
+		return ok
+	})
+	if lfo != nil {
+		underlying := newFilesystem(fsType, uri, opts, layer+1)
+		logFsOpt := lfo.(*logFsOpt) //nolint:forcetypeassert // can't fail
+		logFsOpt.layers = layer
+		return logFsOpt.apply(underlying)
+	}
 
 	// Construct file system using the registered factory function
 	var fs Filesystem
@@ -253,44 +315,16 @@ func NewFilesystem(fsType FilesystemType, uri string, opts ...Option) Filesystem
 		}
 	}
 
-	// mtime handling should happen inside walking, as filesystem calls while
-	// walking should be mtime-resolved too
-	if mtimeOpt != nil {
-		fs = mtimeOpt.apply(fs)
-	}
+	return &metricsFS{next: fs}
+}
 
-	fs = &metricsFS{next: fs}
-
-	layersAboveWalkFilesystem := 0
-	if caseOpt != nil {
-		// DirNames calls made to check the case of a name will also be
-		// attributed to the calling function.
-		layersAboveWalkFilesystem++
+func consumeOption(opts []Option, consume func(Option) bool) ([]Option, Option) {
+	idx := slices.IndexFunc(opts, consume)
+	if idx < 0 {
+		return opts, nil
 	}
-	switch {
-	case l.ShouldDebug("walkfs"):
-		// A walkFilesystem is not a layer to skip, it embeds the underlying
-		// filesystem, passing calls directly trough. Except for calls made
-		// during walking, however those are truly originating in the walk
-		// filesystem.
-		fs = NewWalkFilesystem(newLogFilesystem(fs, layersAboveWalkFilesystem))
-	case l.ShouldDebug("fs"):
-		fs = newLogFilesystem(NewWalkFilesystem(fs), layersAboveWalkFilesystem)
-	default:
-		fs = NewWalkFilesystem(fs)
-	}
-
-	// Case handling is at the outermost layer to resolve all input names.
-	// Reason being is that the only names/paths that are potentially "wrong"
-	// come from outside the fs package. Any paths that result from filesystem
-	// operations itself already have the correct case. Thus there's e.g. no
-	// point to check the case on all the stating the walk filesystem does, it
-	// just adds overhead.
-	if caseOpt != nil {
-		fs = caseOpt.apply(fs)
-	}
-
-	return fs
+	cl := slices.Clone(opts)
+	return slices.Delete(cl, idx, idx+1), opts[idx]
 }
 
 // fs cannot import config or versioner, so we hard code .stfolder

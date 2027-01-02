@@ -35,10 +35,6 @@ func TestRealCase(t *testing.T) {
 	})
 }
 
-func newCaseFilesystem(fsys Filesystem) *caseFilesystem {
-	return globalCaseFilesystemRegistry.get(fsys).(*caseFilesystem)
-}
-
 func testRealCase(t *testing.T, fsys Filesystem) {
 	testFs := newCaseFilesystem(fsys)
 	comps := []string{"Foo", "bar", "BAZ", "bAs"}

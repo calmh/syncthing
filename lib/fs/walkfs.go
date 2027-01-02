@@ -154,3 +154,13 @@ func (f *walkFilesystem) Walk(root string, walkFn WalkFunc) error {
 func (f *walkFilesystem) underlying() (Filesystem, bool) {
 	return f.Filesystem, true
 }
+
+type walkFsOption struct{}
+
+func (*walkFsOption) String() string {
+	return "walkfs"
+}
+
+func (*walkFsOption) apply(fs Filesystem) Filesystem {
+	return NewWalkFilesystem(fs)
+}

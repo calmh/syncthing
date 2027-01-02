@@ -166,3 +166,15 @@ func (fs *logFilesystem) Usage() (Usage, error) {
 func (fs *logFilesystem) underlying() (Filesystem, bool) {
 	return fs.Filesystem, true
 }
+
+type logFsOpt struct {
+	layers int
+}
+
+func (o *logFsOpt) String() string {
+	return fmt.Sprintf("logfs/%d", o.layers)
+}
+
+func (o *logFsOpt) apply(fs Filesystem) Filesystem {
+	return newLogFilesystem(fs, o.layers)
+}

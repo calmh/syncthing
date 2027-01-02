@@ -7,6 +7,8 @@
 package fs
 
 import (
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -26,12 +28,23 @@ type mtimeFS struct {
 	caseInsensitive bool
 }
 
-type MtimeFSOption func(*mtimeFS)
+type MtimeFSOption interface {
+	apply(*mtimeFS)
+	String() string
+}
 
 func WithCaseInsensitivity(v bool) MtimeFSOption {
-	return func(f *mtimeFS) {
-		f.caseInsensitive = v
-	}
+	return mtimeCaseSensitive(v)
+}
+
+type mtimeCaseSensitive bool
+
+func (v mtimeCaseSensitive) apply(f *mtimeFS) {
+	f.caseInsensitive = bool(v)
+}
+
+func (v mtimeCaseSensitive) String() string {
+	return fmt.Sprintf("caseInsensitive=%v", bool(v))
 }
 
 type optionMtime struct {
@@ -58,13 +71,22 @@ func (o *optionMtime) apply(fs Filesystem) Filesystem {
 		folderID:   o.folderID,
 	}
 	for _, opt := range o.options {
-		opt(f)
+		opt.apply(f)
 	}
 	return f
 }
 
-func (*optionMtime) String() string {
-	return "mtime"
+func (o *optionMtime) String() string {
+	var b strings.Builder
+	b.WriteString("mtime/")
+	b.WriteString(o.folderID)
+	b.WriteRune('/')
+	fmt.Fprintf(&b, "%p/", o.db)
+	for _, o := range o.options {
+		b.WriteString(o.String())
+		b.WriteRune('/')
+	}
+	return b.String()
 }
 
 func (f *mtimeFS) Chtimes(name string, atime, mtime time.Time) error {
